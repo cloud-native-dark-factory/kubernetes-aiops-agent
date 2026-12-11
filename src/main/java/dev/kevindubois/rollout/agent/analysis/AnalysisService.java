@@ -55,11 +55,14 @@ public class AnalysisService {
     /**
      * Execute the full analysis pipeline using the default {@link RoutingContext}.
      */
+    @Retry(maxRetries = 3, delay = 1, delayUnit = ChronoUnit.SECONDS,
+           retryOn = RetriableException.class, abortOn = NonRetriableException.class)
+    @ExponentialBackoff(factor = 2, maxDelay = 60, maxDelayUnit = ChronoUnit.SECONDS)
     public AnalysisOutcome analyze(String prompt, String namespace, String stableSelector, String canarySelector,
                                    String rolloutName, String repoUrl, String baseBranch, PauseGate pauseGate)
             throws Exception {
-        return analyze(prompt, namespace, stableSelector, canarySelector, rolloutName, repoUrl, baseBranch,
-                pauseGate, new RoutingContext(0, decisionPolicy.defaultRepairBudget(), false));
+        return runAnalysis(prompt, namespace, stableSelector, canarySelector, rolloutName, repoUrl, baseBranch,
+                pauseGate, new RoutingContext(0, decisionPolicy.defaultRepairBudget(), false), true);
     }
 
     /**
@@ -80,6 +83,31 @@ public class AnalysisService {
     public AnalysisOutcome analyze(String prompt, String namespace, String stableSelector, String canarySelector,
                                    String rolloutName, String repoUrl, String baseBranch, PauseGate pauseGate,
                                    RoutingContext routingContext)
+            throws Exception {
+        return runAnalysis(prompt, namespace, stableSelector, canarySelector, rolloutName, repoUrl, baseBranch,
+                pauseGate, routingContext, true);
+    }
+
+    /**
+     * Execute the analysis pipeline with explicit control over automatic remediation
+     * delegation. Callers such as {@code VerifyService} pass {@code delegateRemediation = false}
+     * so intermediate {@link FactoryAction#GATHER_MORE_EVIDENCE} polls never trigger
+     * remediation and final payloads can be sanitized before calling {@link RemediationAgent}.
+     */
+    @Retry(maxRetries = 3, delay = 1, delayUnit = ChronoUnit.SECONDS,
+           retryOn = RetriableException.class, abortOn = NonRetriableException.class)
+    @ExponentialBackoff(factor = 2, maxDelay = 60, maxDelayUnit = ChronoUnit.SECONDS)
+    public AnalysisOutcome analyze(String prompt, String namespace, String stableSelector, String canarySelector,
+                                   String rolloutName, String repoUrl, String baseBranch, PauseGate pauseGate,
+                                   RoutingContext routingContext, boolean delegateRemediation)
+            throws Exception {
+        return runAnalysis(prompt, namespace, stableSelector, canarySelector, rolloutName, repoUrl, baseBranch,
+                pauseGate, routingContext, delegateRemediation);
+    }
+
+    private AnalysisOutcome runAnalysis(String prompt, String namespace, String stableSelector, String canarySelector,
+                                        String rolloutName, String repoUrl, String baseBranch, PauseGate pauseGate,
+                                        RoutingContext routingContext, boolean delegateRemediation)
             throws Exception {
         RoutingContext ctx = routingContext != null
                 ? routingContext
@@ -169,21 +197,24 @@ public class AnalysisService {
         activityEvents.analysisDecided(finalResult, effectiveConfidence, gradeProb.orElse(null),
                 pausedRollout != null, decision);
 
+        boolean operational = decision.resolvedCategory() == IssueCategory.OPERATIONAL;
+
         // Remediation fires after the decision event, strictly gated by FactoryAction:
         // - GATHER_MORE_EVIDENCE and PROMOTE never trigger remediation.
         // - REPAIR triggers code-fix PR remediation with resolvedCategory=CODE_BUG.
         // - STOP triggers GitHub triage issue creation only when resolvedCategory is
         //   OPERATIONAL (operational failures or ambiguous category splits); budget
         //   exhaustion leaves resolvedCategory=null so the loop halts cleanly.
-        if (shouldDelegateRemediation(decision, finalResult, ctx)) {
+        if (delegateRemediation && shouldDelegateRemediation(decision, finalResult, ctx)) {
             remediationAgent.remediate(finalResult, decision.resolvedCategory(), repoUrl, baseBranch,
                     prompt != null ? prompt : "");
         } else {
-            Log.debugf("Skipping remediation for action=%s", decision.action().wireName());
+            Log.debugf("Skipping remediation for action=%s (delegate=%s)",
+                    decision.action().wireName(), delegateRemediation);
         }
 
         Log.info("Analysis pipeline completed successfully");
-        return new AnalysisOutcome(finalResult, pausedRollout, decision.action());
+        return new AnalysisOutcome(finalResult, pausedRollout, decision.action(), operational, diagnosticData);
     }
 
     private static boolean shouldDelegateRemediation(FactoryDecision decision, AnalysisResult finalResult,

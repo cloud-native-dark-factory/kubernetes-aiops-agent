@@ -66,6 +66,14 @@ src/main/java/dev/kevindubois/rollout/agent/
       RemediationResponse.java         # A2A response contract (status, prLink/issueLink, evidence)
   utils/
     TextUtils.java                  # Shared text utilities (truncate, isValidGitHubArtifactUrl)
+  verify/
+    DarkFactorySpec.java            # Record model for dark-factory-spec.yaml (checks, SLOs, experiment)
+    SpecParser.java                 # Jackson YAML parser and validator for DarkFactorySpec
+    HoldoutSanitizer.java           # Strips holdout fixture literals and blocks from analysis and remediation text
+    VerifyRequest.java              # REST request DTO for POST /verify
+    VerifyResponse.java             # REST response DTO for POST /verify
+    VerifyService.java              # Bounded gather_more_evidence poll loop and sanitized remediation delegation
+    VerifyResource.java             # REST endpoint: POST /verify
 deployment/
   deployment.yaml                   # K8s Deployment (512Mi–2Gi memory), probes: /q/health
   rbac.yaml                         # ClusterRole: read pods/logs/events/rollouts; exec pods
@@ -180,6 +188,8 @@ The analysis request from the plugin triggers this sequence:
 10. When the sandbox run finishes, the delegator publishes the outcome through the activity events:
    - Operational signals (OOM, memory leak, heap warnings) → GitHub issue
    - Code bugs (NPE, wrong value, logic error) → GitHub PR
+
+For CI preview verification, `POST /verify` (`VerifyResource` and `VerifyService`) accepts a target namespace, baseline and candidate selectors, an optional `dark-factory-spec.yaml` document, an optional holdout invariant summary, and a list of holdout fixture literals to strip. `VerifyService` parses the spec with `SpecParser`, appends the spec summary to the analysis prompt, and calls `AnalysisService` in a bounded loop (up to `maxPolls`, default 3, capped at 6) with automatic remediation disabled. When a poll returns `gather_more_evidence` before the final poll, `VerifyService` waits `pollIntervalSeconds` and polls again. On the final poll it sets `finalMeasurement=true` in `RoutingContext` so thin samples never promote unverified. Before returning the response or delegating to `RemediationAgent`, `HoldoutSanitizer` strips `[HOLDOUT_FIXTURE: ...]` blocks, holdout email addresses, and every caller-supplied literal from `analysis`, `rootCause`, `remediation`, `summary`, and diagnostic context while keeping violated spec invariant names, stack traces, and metric deltas intact. When `triggerRemediation` is true and `repoUrl` is set, remediation runs once on the final verdict for `repair` (while budget remains) or operational `stop`, targeting `prBranch` when provided.
 
 Note: the A2A call is not a framework-level `@A2AClientAgent` subagent — in the current langchain4j-agentic version that annotation fetches the agent card eagerly at graph build time, `optional = true` is ignored on non-AI agents, and `async = true` subagents block the root call. See `upstream-issues.txt`.
 

@@ -334,6 +334,51 @@ The agent exposes a REST API for other systems to use:
 On failure the endpoint returns HTTP 500 (or 504 on timeout) with `promote: false`,
 `confidence: 0`, and a short `error` message.
 
+### Preview verification (`POST /verify`)
+
+CI pipelines (Argo Workflows, Tekton, or local scripts) call `POST /verify` to evaluate an ephemeral preview deployment against `dark-factory-spec.yaml` and optional sealed holdout results. The endpoint parses the YAML spec, adds its functional checks and business SLO thresholds to the analysis prompt, and polls `AnalysisService` up to `maxPolls` times (default 3, capped at 6) whenever the grader returns `gather_more_evidence`. The last poll runs with `finalMeasurement: true` so thin traffic samples never promote unverified.
+
+Any literal listed in `redactedLiterals`, any `[HOLDOUT_FIXTURE: ...]` block, and any holdout-tagged email address is stripped from `analysis`, `rootCause`, `remediation`, `sanitizedSummary`, and diagnostic context before the response is returned or sent to `sandbox-coding-agent`. Violated spec invariant names, stack traces, and metric deltas remain intact so the coding agent can fix the bug without seeing holdout inputs. When `triggerRemediation` is `true` and `repoUrl` is set, the agent triggers remediation once on the final verdict (`repair` while `attempt < repairBudget`, or `stop` on an operational failure) targeting `prBranch` as `baseBranch`.
+
+**Request**:
+```json
+{
+	"namespace": "preview-pr-42",
+	"baselineSelector": "role=stable",
+	"candidateSelector": "role=canary",
+	"specYaml": "apiVersion: dark-factory.io/v1alpha1\nname: dark-factory-dashboard\nslos:\n  - name: signup_conversion\n    metric: signup_conversion_rate\n    operator: \">=\"\n    threshold: 0.30\n    minSamples: 30\n",
+	"holdoutSummary": "invariant signup_completion failed: 0/40 completed",
+	"redactedLiterals": ["alice@holdout.test"],
+	"repoUrl": "https://github.com/cloud-native-dark-factory/dark-factory-dashboard",
+	"prBranch": "fix/signup-pr-42",
+	"attempt": 0,
+	"repairBudget": 3,
+	"maxPolls": 3,
+	"pollIntervalSeconds": 15,
+	"triggerRemediation": false
+}
+```
+
+**Response**:
+```json
+{
+	"action": "repair",
+	"promote": false,
+	"confidence": 94,
+	"analysis": "Invariant signup_completion failed: canary 0.0% (0/40) vs stable 42.0%.",
+	"rootCause": "SignupService skipped completion persistence",
+	"remediation": "Persist signup completion before returning HTTP 200",
+	"sanitizedSummary": "Canary signup conversion dropped to 0% - repair",
+	"pollsUsed": 2,
+	"attempt": 0,
+	"repairBudget": 3,
+	"remediationTriggered": false,
+	"error": null
+}
+```
+
+Missing `namespace` or invalid `specYaml` returns HTTP 400. Timeouts return HTTP 504, and unexpected failures return HTTP 500.
+
 Manual rollout control (see [Manual rollout control](#manual-rollout-control)):
 
 ```bash
@@ -521,7 +566,8 @@ kubernetes-agent/
 │   │   └── K8sTools.java             # K8s data gathering tools
 │   ├── observability/                # Activity events for the demo UI
 │   ├── remediation/                  # A2A delegation to the remediation agent
-│   └── utils/                        # Utilities
+│   ├── utils/                        # Utilities
+│   └── verify/                       # Spec parser, holdout sanitizer, and POST /verify endpoint
 ├── deployment/                       # Kubernetes manifests
 │   ├── deployment.yaml
 │   ├── rbac.yaml
