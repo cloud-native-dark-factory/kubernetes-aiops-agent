@@ -1,13 +1,11 @@
 package dev.kevindubois.rollout.agent.observability;
 
-import io.smallrye.mutiny.Multi;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
-import org.jboss.resteasy.reactive.RestStreamElementType;
 
 import java.util.List;
 
@@ -24,13 +22,5 @@ public class ActivityEventsResource {
             return eventStore.getEventsSince(sinceId);
         }
         return eventStore.getEvents();
-    }
-
-    @GET
-    @Path("/stream")
-    @Produces(MediaType.SERVER_SENT_EVENTS)
-    @RestStreamElementType(MediaType.APPLICATION_JSON)
-    public Multi<ActivityEvent> streamEvents() {
-        return eventStore.stream();
     }
 }

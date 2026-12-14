@@ -29,6 +29,7 @@ public class ActivityEventListener implements AgentListener {
             case "DiagnosticsDataAgent" -> "Gathering pod logs";
             case "RolloutStatusDataAgent" -> "Reading rollout status";
             case "MetricsDataAgent" -> "Collecting pod metrics";
+            case "PrometheusDataAgent" -> "Querying Prometheus business metrics";
             case "DataCombinerAgent" -> "Preparing diagnostic report";
             case "AnalysisAgent" -> "Analyzing rollout health";
             default -> null;

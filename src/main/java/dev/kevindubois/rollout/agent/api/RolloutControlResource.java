@@ -19,7 +19,7 @@ import jakarta.ws.rs.core.Response;
  * Manual rollout control for the demo UI: the human counterpart to the
  * uncertainty gate. Promote resumes a rollout the gate paused; abort rolls
  * it back to the stable version. Both default to the demo rollout in the
- * demo namespace, like {@link RolloutSummaryResource}.
+ * demo namespace.
  */
 @Path("/rollout")
 public class RolloutControlResource {

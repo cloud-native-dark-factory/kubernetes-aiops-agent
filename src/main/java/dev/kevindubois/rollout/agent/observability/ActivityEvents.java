@@ -53,11 +53,6 @@ public class ActivityEvents {
         return shortModelName(secondOpinionModelName);
     }
 
-    public void requestStarted(String detail, int measurement, int totalMeasurements) {
-        store.publish("ANALYSIS_START",
-                String.format("Analysis %d of %d — %s", measurement, totalMeasurements, detail));
-    }
-
     public void requestStarted(String detail) {
         store.publish("ANALYSIS_START", "Analysis request received", detail);
     }
