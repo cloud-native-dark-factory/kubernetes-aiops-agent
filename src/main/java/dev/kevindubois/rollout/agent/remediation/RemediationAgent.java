@@ -1,6 +1,7 @@
 package dev.kevindubois.rollout.agent.remediation;
 
 import dev.kevindubois.rollout.agent.analysis.AnalysisResult;
+import dev.kevindubois.rollout.agent.analysis.IssueCategory;
 import dev.kevindubois.rollout.agent.remediation.a2a.RemediationRequest;
 import dev.kevindubois.rollout.agent.utils.TextUtils;
 import io.quarkus.logging.Log;
@@ -29,15 +30,27 @@ public class RemediationAgent {
     RemediationDelegator remediationDelegator;
 
     public void remediate(AnalysisResult analysisResult, String repoUrl, String baseBranch, String message) {
+        remediate(analysisResult, analysisResult != null ? analysisResult.issueCategory() : null,
+                repoUrl, baseBranch, message);
+    }
+
+    /**
+     * Delegates remediation using the policy-resolved {@link IssueCategory} so a
+     * System One operational or ambiguous-category verdict always opens a GitHub
+     * issue even if the chat model mislabelled {@code analysisResult.issueCategory()}.
+     */
+    public void remediate(AnalysisResult analysisResult, IssueCategory resolvedCategory,
+                          String repoUrl, String baseBranch, String message) {
         if (analysisResult == null || analysisResult.promote() || repoUrl == null || repoUrl.isBlank()) {
             Log.debug("Skipping remediation - promote=true or no repoUrl configured");
             return;
         }
 
+        IssueCategory effectiveCategory = resolvedCategory != null ? resolvedCategory : analysisResult.issueCategory();
         RemediationRequest request = new RemediationRequest(
                 repoUrl,
                 baseBranch != null && !baseBranch.isBlank() ? baseBranch : "main",
-                analysisResult.issueCategory() != null ? analysisResult.issueCategory().name() : null,
+                effectiveCategory != null ? effectiveCategory.name() : null,
                 analysisResult.summary(),
                 analysisResult.rootCause(),
                 analysisResult.analysis(),

@@ -3,6 +3,7 @@ package dev.kevindubois.rollout.agent.analysis;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -78,14 +79,58 @@ class FactoryDecisionPolicyTest {
     }
 
     @Test
+    void ambiguousCodeVsOperationalDistributionRoutesToOperationalIssueInsteadOfPr() {
+        GraderVerdict verdict = new GraderVerdict(
+                0.08, 0.92, FailureMode.CODE_DEFECT, 0.50,
+                Map.of("code_defect", 0.50, "operational_failure", 0.42, "business_regression", 0.02, "healthy", 0.06));
+
+        FactoryDecision decision = policy.decide(result(false, IssueCategory.CODE_BUG),
+                Optional.of(verdict), new RoutingContext(0, 3, false));
+
+        assertThat(decision.action()).isEqualTo(FactoryAction.STOP);
+        assertThat(decision.resolvedCategory()).isEqualTo(IssueCategory.OPERATIONAL);
+        assertThat(decision.reason()).contains("Ambiguous failure category");
+    }
+
+    @Test
+    void splitCodeAndBusinessMassBeatingOperationalByMarginRoutesToRepairPr() {
+        GraderVerdict verdict = new GraderVerdict(
+                0.10, 0.95, FailureMode.BUSINESS_REGRESSION, 0.48,
+                Map.of("business_regression", 0.48, "code_defect", 0.34, "operational_failure", 0.08, "healthy", 0.10));
+
+        FactoryDecision decision = policy.decide(result(false, IssueCategory.CODE_BUG),
+                Optional.of(verdict), new RoutingContext(0, 3, false));
+
+        assertThat(decision.action()).isEqualTo(FactoryAction.REPAIR);
+        assertThat(decision.resolvedCategory()).isEqualTo(IssueCategory.CODE_BUG);
+    }
+
+    @Test
+    void operationalGraderOverridesMislabelledCodeBugFromChatModel() {
+        GraderVerdict verdict = new GraderVerdict(
+                0.12, 0.94, FailureMode.OPERATIONAL_FAILURE, 0.85,
+                Map.of("operational_failure", 0.85, "code_defect", 0.10, "business_regression", 0.02, "healthy", 0.03));
+
+        FactoryDecision decision = policy.decide(result(false, IssueCategory.CODE_BUG),
+                Optional.of(verdict), new RoutingContext(0, 3, false));
+
+        assertThat(decision.action()).isEqualTo(FactoryAction.STOP);
+        assertThat(decision.resolvedCategory()).isEqualTo(IssueCategory.OPERATIONAL);
+    }
+
+    @Test
     void fallbackWithoutGraderHonorsCategoryAndBudget() {
-        assertThat(policy.decide(result(true, IssueCategory.NO_ISSUES), Optional.empty(), RoutingContext.DEFAULT).action())
-                .isEqualTo(FactoryAction.PROMOTE);
-        assertThat(policy.decide(result(false, IssueCategory.CODE_BUG), Optional.empty(), new RoutingContext(0, 2, false)).action())
-                .isEqualTo(FactoryAction.REPAIR);
-        assertThat(policy.decide(result(false, IssueCategory.CODE_BUG), Optional.empty(), new RoutingContext(2, 2, false)).action())
-                .isEqualTo(FactoryAction.STOP);
-        assertThat(policy.decide(result(false, IssueCategory.OPERATIONAL), Optional.empty(), RoutingContext.DEFAULT).action())
-                .isEqualTo(FactoryAction.STOP);
+        FactoryDecision promote = policy.decide(result(true, IssueCategory.NO_ISSUES), Optional.empty(), RoutingContext.DEFAULT);
+        FactoryDecision repair = policy.decide(result(false, IssueCategory.CODE_BUG), Optional.empty(), new RoutingContext(0, 2, false));
+        FactoryDecision exhausted = policy.decide(result(false, IssueCategory.CODE_BUG), Optional.empty(), new RoutingContext(2, 2, false));
+        FactoryDecision operational = policy.decide(result(false, IssueCategory.OPERATIONAL), Optional.empty(), RoutingContext.DEFAULT);
+
+        assertThat(promote.action()).isEqualTo(FactoryAction.PROMOTE);
+        assertThat(repair.action()).isEqualTo(FactoryAction.REPAIR);
+        assertThat(repair.resolvedCategory()).isEqualTo(IssueCategory.CODE_BUG);
+        assertThat(exhausted.action()).isEqualTo(FactoryAction.STOP);
+        assertThat(exhausted.resolvedCategory()).isNull();
+        assertThat(operational.action()).isEqualTo(FactoryAction.STOP);
+        assertThat(operational.resolvedCategory()).isEqualTo(IssueCategory.OPERATIONAL);
     }
 }

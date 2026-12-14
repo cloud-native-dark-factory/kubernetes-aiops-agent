@@ -171,11 +171,13 @@ public class AnalysisService {
 
         // Remediation fires after the decision event, strictly gated by FactoryAction:
         // - GATHER_MORE_EVIDENCE and PROMOTE never trigger remediation.
-        // - REPAIR triggers code-fix PR remediation.
-        // - STOP triggers operational issue creation only for operational failures
-        //   (budget exhaustion halts the loop without re-invoking the coding agent).
-        if (shouldDelegateRemediation(decision, finalResult, verdict, ctx)) {
-            remediationAgent.remediate(finalResult, repoUrl, baseBranch, prompt != null ? prompt : "");
+        // - REPAIR triggers code-fix PR remediation with resolvedCategory=CODE_BUG.
+        // - STOP triggers GitHub triage issue creation only when resolvedCategory is
+        //   OPERATIONAL (operational failures or ambiguous category splits); budget
+        //   exhaustion leaves resolvedCategory=null so the loop halts cleanly.
+        if (shouldDelegateRemediation(decision, finalResult, ctx)) {
+            remediationAgent.remediate(finalResult, decision.resolvedCategory(), repoUrl, baseBranch,
+                    prompt != null ? prompt : "");
         } else {
             Log.debugf("Skipping remediation for action=%s", decision.action().wireName());
         }
@@ -185,22 +187,15 @@ public class AnalysisService {
     }
 
     private static boolean shouldDelegateRemediation(FactoryDecision decision, AnalysisResult finalResult,
-                                                     Optional<GraderVerdict> verdict, RoutingContext ctx) {
+                                                     RoutingContext ctx) {
         if (finalResult.promote()) {
             return false;
         }
         return switch (decision.action()) {
             case REPAIR -> ctx.budgetRemaining();
-            case STOP -> isOperationalFailure(finalResult, verdict);
+            case STOP -> decision.resolvedCategory() == IssueCategory.OPERATIONAL;
             case PROMOTE, GATHER_MORE_EVIDENCE -> false;
         };
-    }
-
-    private static boolean isOperationalFailure(AnalysisResult result, Optional<GraderVerdict> verdict) {
-        if (result.issueCategory() == IssueCategory.OPERATIONAL) {
-            return true;
-        }
-        return verdict.isPresent() && verdict.get().failureMode() == FailureMode.OPERATIONAL_FAILURE;
     }
 
     private static AnalysisResult withPromote(AnalysisResult original, boolean promote, String note) {
