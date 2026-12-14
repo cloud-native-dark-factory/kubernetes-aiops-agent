@@ -95,7 +95,7 @@ Pausing requires patch permission on rollouts in the target namespace, granted b
 
 ### Manual rollout control
 
-Two endpoints serve the human decision on a gate-held rollout, both defaulting to the `quarkus-demo` rollout in the `quarkus-demo` namespace (the same defaults as `GET /rollout/summary`):
+Two endpoints serve the human decision on a gate-held rollout, both defaulting to the `quarkus-demo` rollout in the `quarkus-demo` namespace:
 
 - `POST /rollout/promote?namespace=...&name=...` — resumes the rollout by patching `spec.paused` to `false`, the exact reverse of the gate's pause patch. Returns 200 on success, 404 when the rollout does not exist, 500 on error.
 - `POST /rollout/abort?namespace=...&name=...` — aborts the rollout to the stable version with the same signal `kubectl argo rollouts abort` sends: a merge patch of `status.abort=true` on the rollout's status subresource, after unpausing so the controller acts on it. The controller scales the canary down and reverts traffic to the stable ReplicaSet. `spec.template` is left alone because Git owns it — the rollout stays in the aborted state until the image is reverted in Git.
@@ -516,8 +516,7 @@ kubernetes-agent/
 │   │   └── PauseGate.java            # Uncertainty pause policy
 │   ├── api/                          # REST API
 │   │   ├── KubernetesAgentResource.java # Analysis endpoint (POST /analyze)
-│   │   ├── RolloutControlResource.java  # Promote/abort endpoints
-│   │   └── RolloutSummaryResource.java # Rollout summary REST endpoint
+│   │   └── RolloutControlResource.java  # Promote/abort endpoints
 │   ├── k8s/                          # Kubernetes tools and Rollout CR models
 │   │   └── K8sTools.java             # K8s data gathering tools
 │   ├── observability/                # Activity events for the demo UI

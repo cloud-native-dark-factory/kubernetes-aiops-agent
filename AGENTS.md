@@ -45,7 +45,6 @@ src/main/java/dev/kevindubois/rollout/agent/
     KubernetesAgentResource.java    # REST endpoint: POST /analyze
     KubernetesAgentRequest.java     # REST request DTO (userId, prompt, context)
     KubernetesAgentResponse.java    # REST response DTO (promote, confidence, analysis, ...)
-    RolloutSummaryResource.java     # REST endpoint: GET /rollout/summary
     RolloutControlResource.java     # REST endpoints: POST /rollout/promote, /rollout/abort
   k8s/
     K8sTools.java                   # getCanaryDiagnostics, getCanaryMetrics, getRolloutStatus (structured concurrency)
