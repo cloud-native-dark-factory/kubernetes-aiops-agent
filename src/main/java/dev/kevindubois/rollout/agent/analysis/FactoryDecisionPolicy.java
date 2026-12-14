@@ -99,10 +99,18 @@ public class FactoryDecisionPolicy {
 
         // 3. Confirmed code defect or business regression with sufficient evidence:
         //    require a clear margin over operational_failure before opening a PR;
-        //    otherwise open a triage issue instead.
+        //    otherwise open a triage issue instead. Do not fabricate an operational
+        //    issue when System One classifies the canary as healthy.
         boolean repairableMode = repairableProb >= failureModeThreshold;
         boolean uncontradictedRollback = !result.promote() && !contradicted
                 && result.issueCategory() != IssueCategory.OPERATIONAL;
+
+        if (uncontradictedRollback && mode == FailureMode.HEALTHY && !repairableMode) {
+            return new FactoryDecision(FactoryAction.STOP,
+                    String.format("Analysis rolled back while System One classified canary as healthy (P(healthy)=%.2f); halting without remediation",
+                            v.probabilityOf(FailureMode.HEALTHY)),
+                    v, null);
+        }
 
         if (repairableMode || uncontradictedRollback) {
             if (margin < categoryMargin) {

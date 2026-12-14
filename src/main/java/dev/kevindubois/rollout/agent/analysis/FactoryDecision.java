@@ -8,7 +8,8 @@ package dev.kevindubois.rollout.agent.analysis;
  * @param verdict          raw System One verdict used to derive the action, or {@code null} when the grader was unavailable
  * @param resolvedCategory remediation category decided by the policy ({@link IssueCategory#CODE_BUG} for automated PR,
  *                         {@link IssueCategory#OPERATIONAL} for GitHub triage issue, {@link IssueCategory#NO_ISSUES} when healthy,
- *                         or {@code null} when no remediation artifact should be created)
+ *                         or {@code null} when {@code AnalysisService} must skip remediation entirely — callers should not pass
+ *                         {@code null} to {@code RemediationAgent}, which treats {@code null} as falling back to the analysis enum)
  */
 public record FactoryDecision(
         FactoryAction action,
