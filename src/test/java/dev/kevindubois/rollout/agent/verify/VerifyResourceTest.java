@@ -139,4 +139,21 @@ class VerifyResourceTest {
                 .body("promote", equalTo(false))
                 .body("error", equalTo("Verification timed out"));
     }
+
+    @Test
+    void errorResponsesSanitizeRedactedHoldoutLiterals() throws Exception {
+        when(verifyService.verify(any(VerifyRequest.class)))
+                .thenThrow(new RuntimeException("Upstream failed for secret-holdout-email@audit.internal"));
+
+        given()
+                .contentType("application/json")
+                .body(Map.of(
+                        "namespace", "preview-pr-42",
+                        "redactedLiterals", List.of("secret-holdout-email@audit.internal")))
+                .when()
+                .post("/verify")
+                .then()
+                .statusCode(500)
+                .body("error", equalTo("Error: Upstream failed for [REDACTED_HOLDOUT]"));
+    }
 }

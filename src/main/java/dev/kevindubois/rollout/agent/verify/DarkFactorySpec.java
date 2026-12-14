@@ -96,9 +96,9 @@ public record DarkFactorySpec(
         StringBuilder sb = new StringBuilder();
         sb.append("DARK FACTORY SPEC");
         if (name != null && !name.isBlank()) {
-            sb.append(" (name=").append(name.trim());
+            sb.append(" (name=").append(cleanInline(name));
             if (apiVersion != null && !apiVersion.isBlank()) {
-                sb.append(", apiVersion=").append(apiVersion.trim());
+                sb.append(", apiVersion=").append(cleanInline(apiVersion));
             }
             sb.append(')');
         }
@@ -109,12 +109,12 @@ public record DarkFactorySpec(
             for (FunctionalCheck check : functionalChecks) {
                 sb.append("- ");
                 if (check.name() != null && !check.name().isBlank()) {
-                    sb.append(check.name().trim()).append(": ");
+                    sb.append(cleanInline(check.name())).append(": ");
                 }
-                sb.append(check.method()).append(' ').append(check.path())
+                sb.append(cleanInline(check.method())).append(' ').append(cleanInline(check.path()))
                         .append(" -> HTTP ").append(check.expectedStatus());
                 if (check.bodyContains() != null && !check.bodyContains().isBlank()) {
-                    sb.append(" (body contains '").append(check.bodyContains().replace("\"", "'")).append("')");
+                    sb.append(" (body contains '").append(cleanInline(check.bodyContains())).append("')");
                 }
                 sb.append('\n');
             }
@@ -125,9 +125,9 @@ public record DarkFactorySpec(
             for (Slo slo : slos) {
                 sb.append("- ");
                 if (slo.name() != null && !slo.name().isBlank()) {
-                    sb.append(slo.name().trim()).append(": ");
+                    sb.append(cleanInline(slo.name())).append(": ");
                 }
-                sb.append(slo.metric()).append(' ').append(slo.operator()).append(' ')
+                sb.append(cleanInline(slo.metric())).append(' ').append(cleanInline(slo.operator())).append(' ')
                         .append(formatNumber(slo.threshold()));
                 if (slo.minSamples() > 0) {
                     sb.append(" (minSamples=").append(slo.minSamples()).append(')');
@@ -139,26 +139,33 @@ public record DarkFactorySpec(
         if (experiment != null) {
             sb.append("Experiment: ");
             if (experiment.name() != null && !experiment.name().isBlank()) {
-                sb.append(experiment.name().trim()).append(' ');
+                sb.append(cleanInline(experiment.name())).append(' ');
             }
             sb.append('(')
-                    .append(nonBlank(experiment.baselineVariant(), "baseline"))
+                    .append(cleanInline(nonBlank(experiment.baselineVariant(), "baseline")))
                     .append(" vs ")
-                    .append(nonBlank(experiment.candidateVariant(), "candidate"))
-                    .append(", metric=").append(nonBlank(experiment.metric(), "unspecified"))
+                    .append(cleanInline(nonBlank(experiment.candidateVariant(), "candidate")))
+                    .append(", metric=").append(cleanInline(nonBlank(experiment.metric(), "unspecified")))
                     .append(", minLift=").append(formatNumber(experiment.minLift()))
                     .append(", minSamples=").append(experiment.minSamples());
             if (experiment.duration() != null && !experiment.duration().isBlank()) {
-                sb.append(", duration=").append(experiment.duration().trim());
+                sb.append(", duration=").append(cleanInline(experiment.duration()));
             }
             sb.append(')');
             if (experiment.hypothesis() != null && !experiment.hypothesis().isBlank()) {
-                sb.append(" — ").append(experiment.hypothesis().trim());
+                sb.append(" — ").append(cleanInline(experiment.hypothesis()));
             }
             sb.append('\n');
         }
 
         return sb.toString().trim();
+    }
+
+    private static String cleanInline(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replaceAll("[\\r\\n\\p{Cntrl}]+", " ").trim().replace("\"", "'");
     }
 
     private static String formatNumber(double value) {

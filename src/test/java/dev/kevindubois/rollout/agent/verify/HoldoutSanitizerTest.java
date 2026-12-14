@@ -111,4 +111,25 @@ class HoldoutSanitizerTest {
         assertThat(cleanedReq.diagnosticContext()).doesNotContain("hidden@secret.test").doesNotContain("secret=1");
         assertThat(cleanedReq.baseBranch()).isEqualTo("fix/pr-42");
     }
+
+    @Test
+    void handlesNonColonFixturesTldLessEmailsShortLiteralsAndMetricComparisons() {
+        String raw = "Failed [HOLDOUT_FIXTURE token=xyz] for alice@holdout near at dev.kevindubois.SecretService.run() with code sec";
+        String sanitized = HoldoutSanitizer.sanitize(raw, List.of("sec"));
+
+        assertThat(sanitized)
+                .doesNotContain("token=xyz")
+                .doesNotContain("alice@holdout")
+                .contains("dev.kevindubois.SecretService.run()")
+                .endsWith("with code " + HoldoutSanitizer.REDACTED);
+
+        AnalysisResult withMetrics = new AnalysisResult(
+                false, 90, "analysis", "root", "rem", "sum", IssueCategory.CODE_BUG,
+                List.of("SignupService"),
+                List.of(new AnalysisResult.MetricComparison("signup", "0/40 for secret-token-9", "42%", "fail")));
+        AnalysisResult cleaned = HoldoutSanitizer.sanitize(withMetrics, List.of("secret-token-9"));
+        assertThat(cleaned.metricComparisons().get(0).canary())
+                .doesNotContain("secret-token-9")
+                .contains("0/40");
+    }
 }

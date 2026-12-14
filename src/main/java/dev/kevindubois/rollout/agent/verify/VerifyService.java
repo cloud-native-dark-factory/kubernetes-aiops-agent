@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * Orchestrates CI-agnostic preview verification for {@code POST /verify}:
@@ -44,6 +45,10 @@ public class VerifyService {
 
     private final AnalysisService analysisService;
     private final FactoryDecisionPolicy decisionPolicy;
+    private static final int MAX_HOLDOUT_SUMMARY_CHARS = 4000;
+    private static final int MAX_DIAGNOSTIC_CONTEXT_CHARS = 4000;
+    private static final Pattern SAFE_GIT_BRANCH = Pattern.compile("^[A-Za-z0-9._/-]{1,128}$");
+
     private final RemediationAgent remediationAgent;
     private final PollSleeper sleeper;
 
@@ -83,7 +88,11 @@ public class VerifyService {
         String namespace = request.namespace().trim();
         String baselineSelector = request.resolvedBaselineSelector();
         String candidateSelector = request.resolvedCandidateSelector();
-        String baseBranch = request.resolvedBaseBranch();
+        String baseBranch = validateBranch(request.resolvedBaseBranch());
+        if (request.holdoutSummary() != null && request.holdoutSummary().length() > MAX_HOLDOUT_SUMMARY_CHARS) {
+            throw new IllegalArgumentException(
+                    "holdoutSummary exceeds maximum length of " + MAX_HOLDOUT_SUMMARY_CHARS + " characters");
+        }
         int maxPolls = request.resolvedMaxPolls();
         int pollIntervalSeconds = request.resolvedPollIntervalSeconds();
         int attempt = request.attempt();
@@ -142,9 +151,11 @@ public class VerifyService {
 
         boolean remediationTriggered = false;
         if (shouldTriggerRemediation(request, finalOutcome, finalAction, attempt, repairBudget)) {
-            IssueCategory resolvedCategory = finalAction == FactoryAction.STOP && finalOutcome.operationalFailure()
+            IssueCategory resolvedCategory = finalOutcome.resolvedCategory() != null
+                    ? finalOutcome.resolvedCategory()
+                    : (finalAction == FactoryAction.STOP && finalOutcome.operationalFailure()
                     ? IssueCategory.OPERATIONAL
-                    : (finalAction == FactoryAction.REPAIR ? IssueCategory.CODE_BUG : sanitizedResult.issueCategory());
+                    : (finalAction == FactoryAction.REPAIR ? IssueCategory.CODE_BUG : sanitizedResult.issueCategory()));
             AnalysisResult remediationResult = withPromoteFalseAndCategory(sanitizedResult, resolvedCategory);
             String diagnosticContext = buildSanitizedRemediationContext(
                     prompt, finalOutcome.diagnosticData(), redactedLiterals);
@@ -185,9 +196,26 @@ public class VerifyService {
         }
         return switch (finalAction) {
             case REPAIR -> attempt < repairBudget;
-            case STOP -> outcome.operationalFailure();
+            case STOP -> outcome.resolvedCategory() == IssueCategory.OPERATIONAL || outcome.operationalFailure();
             case PROMOTE, GATHER_MORE_EVIDENCE -> false;
         };
+    }
+
+    private static String validateBranch(String branch) {
+        if (branch == null || branch.isBlank()) {
+            return "main";
+        }
+        String trimmed = branch.trim();
+        if (!SAFE_GIT_BRANCH.matcher(trimmed).matches()
+                || trimmed.startsWith("-")
+                || trimmed.startsWith("/")
+                || trimmed.endsWith("/")
+                || trimmed.contains("..")
+                || trimmed.contains("//")
+                || trimmed.endsWith(".lock")) {
+            throw new IllegalArgumentException("Invalid prBranch name");
+        }
+        return trimmed;
     }
 
     private static FactoryAction resolveAction(AnalysisOutcome outcome) {
@@ -202,7 +230,8 @@ public class VerifyService {
         sb.append("Verify the candidate preview deployment against the baseline deployment and the declared Dark Factory spec.\n\n");
         sb.append(spec.toPromptSummary());
         if (holdoutSummary != null && !holdoutSummary.isBlank()) {
-            sb.append("\n\nHOLDOUT INVARIANT SUMMARY:\n").append(holdoutSummary.trim());
+            String cleanSummary = holdoutSummary.replaceAll("[\\r\\n\\p{Cntrl}]+", " ").trim();
+            sb.append("\n\nHOLDOUT INVARIANT SUMMARY:\n").append(cleanSummary);
         }
         return sb.toString();
     }
@@ -217,7 +246,10 @@ public class VerifyService {
             if (!sb.isEmpty()) {
                 sb.append("\n\n");
             }
-            sb.append(diagnosticData);
+            int remaining = Math.max(0, MAX_DIAGNOSTIC_CONTEXT_CHARS - sb.length());
+            sb.append(diagnosticData.length() > remaining
+                    ? diagnosticData.substring(0, remaining)
+                    : diagnosticData);
         }
         return HoldoutSanitizer.sanitize(sb.toString(), redactedLiterals);
     }

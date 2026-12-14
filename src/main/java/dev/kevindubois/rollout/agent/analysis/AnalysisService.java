@@ -214,7 +214,8 @@ public class AnalysisService {
         }
 
         Log.info("Analysis pipeline completed successfully");
-        return new AnalysisOutcome(finalResult, pausedRollout, decision.action(), operational, diagnosticData);
+        return new AnalysisOutcome(finalResult, pausedRollout, decision.action(), operational,
+                diagnosticData, decision.resolvedCategory());
     }
 
     private static boolean shouldDelegateRemediation(FactoryDecision decision, AnalysisResult finalResult,

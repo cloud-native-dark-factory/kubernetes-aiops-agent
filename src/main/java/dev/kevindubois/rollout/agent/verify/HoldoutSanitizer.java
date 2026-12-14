@@ -20,6 +20,9 @@ public final class HoldoutSanitizer {
     /** Replacement marker substituted for stripped holdout values. */
     public static final String REDACTED = "[REDACTED_HOLDOUT]";
 
+    /** Maximum caller-supplied literals processed per call. */
+    public static final int MAX_REDACTED_LITERALS = 100;
+
     private static final String REDACTED_REPLACEMENT = Matcher.quoteReplacement(REDACTED);
 
     /** Matches paired {@code [HOLDOUT_FIXTURE]...[/HOLDOUT_FIXTURE]} blocks. */
@@ -27,23 +30,28 @@ public final class HoldoutSanitizer {
             "\\[HOLDOUT_FIXTURE\\b[^\\]]*].*?\\[/HOLDOUT_FIXTURE]",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
-    /** Matches inline {@code [HOLDOUT_FIXTURE: ...]} markers. */
+    /** Matches inline {@code [HOLDOUT_FIXTURE: ...]} and {@code [HOLDOUT_FIXTURE key=val]} markers. */
     private static final Pattern INLINE_FIXTURE_BLOCK = Pattern.compile(
-            "\\[HOLDOUT_FIXTURE\\s*:[^\\]]*]",
+            "\\[HOLDOUT_FIXTURE(?:\\s*[:=][^\\]]*|\\s+[^\\]]*)?]",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
-    /** Matches email literals explicitly belonging to holdout/fixture/sealed data. */
+    /** Matches email literals explicitly belonging to holdout/fixture/sealed data (with or without dot-TLD). */
     private static final Pattern HOLDOUT_EMAIL = Pattern.compile(
-            "(?i)\\b(?:[a-z0-9._%+-]*(?:holdout|fixture|sealed)[a-z0-9._%+-]*@[a-z0-9.-]+\\.[a-z]{2,}"
-                    + "|[a-z0-9._%+-]+@[a-z0-9.-]*(?:holdout|fixture|sealed)[a-z0-9.-]*\\.[a-z]{2,})\\b");
+            "(?i)\\b(?:[a-z0-9._%+-]*(?:holdout|fixture|sealed)[a-z0-9._%+-]*@[a-z0-9.-]+"
+                    + "|[a-z0-9._%+-]+@[a-z0-9.-]*(?:holdout|fixture|sealed)[a-z0-9.-]*)\\b");
+
+    private static final Pattern SHORT_ALNUM = Pattern.compile("^[A-Za-z0-9]{1,5}$");
 
     private HoldoutSanitizer() {
     }
 
     /**
-     * Strips {@code [HOLDOUT_FIXTURE: ...]} blocks, holdout-tagged email
-     * addresses, and all caller-supplied {@code redactedLiterals} (case-insensitive,
-     * longest match first) from {@code text}.
+     * Strips {@code [HOLDOUT_FIXTURE ...]} blocks, holdout-tagged email
+     * addresses, and up to {@link #MAX_REDACTED_LITERALS} caller-supplied
+     * {@code redactedLiterals} (case-insensitive, longest match first) from
+     * {@code text}. Short plain alphanumeric literals (&lt; 6 chars) use word
+     * boundaries so they do not corrupt Java class names or package paths in
+     * stack traces.
      */
     public static String sanitize(String text, List<String> redactedLiterals) {
         if (text == null || text.isEmpty()) {
@@ -59,26 +67,42 @@ public final class HoldoutSanitizer {
 
         List<String> ordered = redactedLiterals.stream()
                 .filter(s -> s != null && !s.isBlank())
+                .map(String::trim)
                 .distinct()
+                .limit(MAX_REDACTED_LITERALS)
                 .sorted(Comparator.comparingInt(String::length).reversed())
                 .toList();
 
         for (String literal : ordered) {
-            Pattern literalPattern = Pattern.compile(
-                    Pattern.quote(literal), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+            String expr = SHORT_ALNUM.matcher(literal).matches()
+                    ? "\\b" + Pattern.quote(literal) + "\\b"
+                    : Pattern.quote(literal);
+            Pattern literalPattern = Pattern.compile(expr, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
             result = literalPattern.matcher(result).replaceAll(REDACTED_REPLACEMENT);
         }
         return result;
     }
 
     /**
-     * Returns a copy of {@code result} with {@code analysis}, {@code rootCause},
-     * {@code remediation}, and {@code summary} sanitized.
+     * Returns a copy of {@code result} with all text fields, {@code suspectClasses},
+     * and {@code metricComparisons} sanitized.
      */
     public static AnalysisResult sanitize(AnalysisResult result, List<String> redactedLiterals) {
         if (result == null) {
             return null;
         }
+        List<String> cleanSuspects = result.suspectClasses() == null ? List.of()
+                : result.suspectClasses().stream()
+                .map(s -> sanitize(s, redactedLiterals))
+                .toList();
+        List<AnalysisResult.MetricComparison> cleanMetrics = result.metricComparisons() == null ? List.of()
+                : result.metricComparisons().stream()
+                .map(m -> new AnalysisResult.MetricComparison(
+                        sanitize(m.name(), redactedLiterals),
+                        sanitize(m.canary(), redactedLiterals),
+                        sanitize(m.stable(), redactedLiterals),
+                        m.verdict()))
+                .toList();
         return new AnalysisResult(
                 result.promote(),
                 result.confidence(),
@@ -87,8 +111,8 @@ public final class HoldoutSanitizer {
                 sanitize(result.remediation(), redactedLiterals),
                 sanitize(result.summary(), redactedLiterals),
                 result.issueCategory(),
-                result.suspectClasses(),
-                result.metricComparisons());
+                cleanSuspects,
+                cleanMetrics);
     }
 
     /**
