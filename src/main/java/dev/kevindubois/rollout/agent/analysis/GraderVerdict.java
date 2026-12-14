@@ -56,6 +56,28 @@ public record GraderVerdict(
         return failureModeProbabilities.getOrDefault(failureMode.optionName(), failureModeConfidence);
     }
 
+    /** Probability of a specific failure mode from the Choice distribution (0.0 if absent). */
+    public double probabilityOf(FailureMode mode) {
+        if (mode == null) {
+            return 0.0;
+        }
+        Double mapped = failureModeProbabilities.get(mode.optionName());
+        if (mapped != null) {
+            return mapped;
+        }
+        return mode == failureMode ? failureModeConfidence : 0.0;
+    }
+
+    /** Combined probability mass on code-patchable failure modes (code_defect + business_regression). */
+    public double repairableProbability() {
+        return probabilityOf(FailureMode.CODE_DEFECT) + probabilityOf(FailureMode.BUSINESS_REGRESSION);
+    }
+
+    /** Probability mass on operational_failure. */
+    public double operationalProbability() {
+        return probabilityOf(FailureMode.OPERATIONAL_FAILURE);
+    }
+
     /**
      * Maps the contradiction and sufficiency probabilities onto the single
      * supported-probability scale the pause gate and activity feed consume:
