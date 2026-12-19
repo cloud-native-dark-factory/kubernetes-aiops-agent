@@ -157,6 +157,9 @@ public final class ConversionStats {
      */
     public static ExperimentEvaluation evaluateExperiment(CohortStats baseline, CohortStats candidate,
                                                           double minLift, int minSample) {
+        if (!Double.isFinite(minLift)) {
+            throw new IllegalArgumentException("minLift must be a finite number");
+        }
         int safeMinSample = Math.max(1, minSample);
         double lift = candidate.rate() - baseline.rate();
         double zScore = twoProportionZScore(baseline.completed(), baseline.attempts(),

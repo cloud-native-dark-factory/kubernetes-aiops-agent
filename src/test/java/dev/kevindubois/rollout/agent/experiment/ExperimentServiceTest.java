@@ -185,7 +185,7 @@ class ExperimentServiceTest {
                 .containsExactly(false, true);
         assertThat(ctxCaptor.getAllValues())
                 .extracting(RoutingContext::repairBudget)
-                .containsOnly(0);
+                .containsOnly(1);
     }
 
     @Test
@@ -242,6 +242,50 @@ class ExperimentServiceTest {
                 "app=demo,variant=express-checkout", 1);
     }
 
+    @Test
+    void missingHttpTelemetryFailsClosedAndNeverPromotes() throws Exception {
+        stubPrometheus("baseline", 400, 160, 0, 0,
+                "single-step", 400, 224, 0, 0);
+        when(analysisService.analyze(anyString(), eq("quarkus-demo"), eq("variant=baseline"),
+                eq("variant=single-step"), isNull(), isNull(), isNull(),
+                eq(PauseGate.DISABLED), any(RoutingContext.class), eq(false)))
+                .thenReturn(outcome(FactoryAction.PROMOTE, true, "Healthy"));
+
+        ExperimentResponse midRun = experimentService.evaluate(
+                new ExperimentRequest("quarkus-demo", null, null, SPEC_YAML, false));
+        assertThat(midRun.decision()).isEqualTo("continue");
+        assertThat(midRun.promoteCandidate()).isFalse();
+        assertThat(midRun.healthGuardrailPassed()).isFalse();
+
+        ExperimentResponse endRun = experimentService.evaluate(
+                new ExperimentRequest("quarkus-demo", null, null, SPEC_YAML, true));
+        assertThat(endRun.decision()).isEqualTo("discard");
+        assertThat(endRun.promoteCandidate()).isFalse();
+        assertThat(endRun.winner()).isEqualTo("baseline");
+        assertThat(endRun.healthGuardrailPassed()).isFalse();
+        assertThat(endRun.reason()).contains("HTTP 5xx telemetry unavailable");
+    }
+
+    @Test
+    void stopActionWithNullResolvedCategoryDiscardsCandidate() throws Exception {
+        stubPrometheus("baseline", 400, 160, 500, 1,
+                "single-step", 400, 224, 500, 1);
+        AnalysisResult result = new AnalysisResult(false, 85, "Analysis halted", "Operational error",
+                "Discard", "Operational stop", IssueCategory.OPERATIONAL, List.of());
+        when(analysisService.analyze(anyString(), eq("quarkus-demo"), eq("variant=baseline"),
+                eq("variant=single-step"), isNull(), isNull(), isNull(),
+                eq(PauseGate.DISABLED), any(RoutingContext.class), eq(false)))
+                .thenReturn(new AnalysisOutcome(result, null, FactoryAction.STOP, false, "", null));
+
+        ExperimentResponse response = experimentService.evaluate(
+                new ExperimentRequest("quarkus-demo", null, null, SPEC_YAML, false));
+
+        assertThat(response.decision()).isEqualTo("discard");
+        assertThat(response.promoteCandidate()).isFalse();
+        assertThat(response.healthGuardrailPassed()).isFalse();
+        assertThat(response.winner()).isEqualTo("baseline");
+    }
+
     private void stubPrometheus(String baselineVariant, double bAttempts, double bCompleted,
                                 double bHttpTotal, double bHttp5xx,
                                 String candidateVariant, double cAttempts, double cCompleted,
@@ -277,7 +321,7 @@ class ExperimentServiceTest {
                 isNull(),
                 isNull(),
                 eq(PauseGate.DISABLED),
-                argThat(ctx -> ctx != null && ctx.repairBudget() == 0),
+                argThat(ctx -> ctx != null && ctx.repairBudget() == 1),
                 eq(false));
     }
 

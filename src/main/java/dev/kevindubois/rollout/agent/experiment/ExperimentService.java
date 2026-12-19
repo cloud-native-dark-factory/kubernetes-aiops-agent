@@ -99,23 +99,26 @@ public class ExperimentService {
 
         ConversionStats.CohortStats baselineStats = ConversionStats.CohortStats.of(
                 baselineVariant,
-                Math.round(attemptsByCohort.getOrDefault(baselineVariant, 0.0)),
-                Math.round(completedByCohort.getOrDefault(baselineVariant, 0.0)));
+                Math.round(safeCount(attemptsByCohort, baselineVariant)),
+                Math.round(safeCount(completedByCohort, baselineVariant)));
         ConversionStats.CohortStats candidateStats = ConversionStats.CohortStats.of(
                 candidateVariant,
-                Math.round(attemptsByCohort.getOrDefault(candidateVariant, 0.0)),
-                Math.round(completedByCohort.getOrDefault(candidateVariant, 0.0)));
+                Math.round(safeCount(attemptsByCohort, candidateVariant)),
+                Math.round(safeCount(completedByCohort, candidateVariant)));
 
         ConversionStats.ExperimentEvaluation eval = ConversionStats.evaluateExperiment(
                 baselineStats, candidateStats, minLift, minSamples);
 
-        double candidateHttpTotal = Math.max(0.0, httpTotalByCohort.getOrDefault(candidateVariant, 0.0));
-        double candidateHttp5xx = Math.max(0.0, http5xxByCohort.getOrDefault(candidateVariant, 0.0));
-        double candidate5xxRate = candidateHttpTotal > 0.0 ? candidateHttp5xx / candidateHttpTotal : 0.0;
-        boolean httpGuardrailPassed = candidate5xxRate <= maxErrorRate;
+        double candidateHttpTotal = safeCount(httpTotalByCohort, candidateVariant);
+        double candidateHttp5xx = safeCount(http5xxByCohort, candidateVariant);
+        boolean httpTelemetryAvailable = candidateHttpTotal > 0.0;
+        double candidate5xxRate = httpTelemetryAvailable ? candidateHttp5xx / candidateHttpTotal : 0.0;
+        boolean httpGuardrailPassed = httpTelemetryAvailable && Double.isFinite(candidate5xxRate)
+                && candidate5xxRate <= maxErrorRate;
 
         String prompt = buildPrompt(spec, baselineVariant, candidateVariant, eval, candidate5xxRate, maxErrorRate);
-        // delegateRemediation=false and repairBudget=0 ensure experiments never trigger code-repair sandboxes.
+        // delegateRemediation=false ensures experiments never trigger code-repair sandboxes,
+        // while keeping repairBudget >= 1 so FactoryDecisionPolicy distinguishes REPAIR vs STOP accurately.
         AnalysisOutcome outcome = analysisService.analyze(
                 prompt,
                 namespace,
@@ -125,12 +128,12 @@ public class ExperimentService {
                 null,
                 null,
                 PauseGate.DISABLED,
-                new RoutingContext(0, 0, finalMeasurement),
+                new RoutingContext(0, 1, finalMeasurement),
                 false);
         FactoryAction action = resolveAction(outcome);
 
         ExperimentResponse response = decide(
-                eval, baselineVariant, candidateVariant, httpGuardrailPassed,
+                eval, baselineVariant, candidateVariant, httpTelemetryAvailable, httpGuardrailPassed,
                 candidate5xxRate, maxErrorRate, outcome, action, finalMeasurement);
 
         Log.infof("Experiment evaluated for namespace=%s (%s vs %s): decision=%s, winner=%s, "
@@ -145,6 +148,7 @@ public class ExperimentService {
     private ExperimentResponse decide(ConversionStats.ExperimentEvaluation eval,
                                       String baselineVariant,
                                       String candidateVariant,
+                                      boolean httpTelemetryAvailable,
                                       boolean httpGuardrailPassed,
                                       double candidate5xxRate,
                                       double maxErrorRate,
@@ -152,13 +156,23 @@ public class ExperimentService {
                                       FactoryAction action,
                                       boolean finalMeasurement) {
         boolean analysisHealthFailed = action == FactoryAction.REPAIR || action == FactoryAction.STOP;
-        if (!httpGuardrailPassed || analysisHealthFailed) {
-            String reason = !httpGuardrailPassed
+        boolean httpBreached = httpTelemetryAvailable && !httpGuardrailPassed;
+        if (httpBreached || analysisHealthFailed) {
+            String reason = httpBreached
                     ? String.format(Locale.ROOT,
                     "Candidate '%s' breached HTTP 5xx health guardrail (%.2f%% > %.2f%% ceiling)",
                     candidateVariant, candidate5xxRate * 100.0, maxErrorRate * 100.0)
                     : buildAnalysisGuardrailReason(candidateVariant, action, outcome);
             return buildResponse(ExperimentResponse.DECISION_DISCARD, false, baselineVariant, eval, false, reason);
+        }
+
+        if (!httpTelemetryAvailable) {
+            if (finalMeasurement) {
+                return buildResponse(ExperimentResponse.DECISION_DISCARD, false, baselineVariant, eval, false,
+                        "Candidate HTTP 5xx telemetry unavailable in Prometheus at experiment end; refusing unverified promotion");
+            }
+            return buildResponse(ExperimentResponse.DECISION_CONTINUE, false, null, eval, false,
+                    "Waiting for candidate HTTP telemetry in Prometheus before verifying health guardrails");
         }
 
         if (eval.significantLift() && action != FactoryAction.GATHER_MORE_EVIDENCE) {
@@ -279,6 +293,11 @@ public class ExperimentService {
             }
         }
         return DEFAULT_MAX_ERROR_RATE;
+    }
+
+    private static double safeCount(Map<String, Double> map, String key) {
+        double value = map.getOrDefault(key, 0.0);
+        return (Double.isFinite(value) && value > 0.0) ? value : 0.0;
     }
 
     private Map<String, Double> queryIndexed(String promql, String groupLabel) {
