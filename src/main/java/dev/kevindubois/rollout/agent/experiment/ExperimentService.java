@@ -202,7 +202,7 @@ public class ExperimentService {
                         "Inconclusive at experiment end: insufficient samples (baseline=%d, candidate=%d, minSamples=%d)",
                         eval.baseline().attempts(), eval.candidate().attempts(), eval.minSample());
             } else if (action == FactoryAction.GATHER_MORE_EVIDENCE) {
-                reason = "Inconclusive at experiment end: System One judged evidence still insufficient (gather_more_evidence)";
+                reason = "Inconclusive at experiment end: decision model judged evidence still insufficient (gather_more_evidence)";
             } else if (eval.lift() < eval.minLift()) {
                 reason = String.format(Locale.ROOT,
                         "Inconclusive at experiment end: lift %+.1fpp below minLift %.1fpp (z=%.2f)",
@@ -218,7 +218,7 @@ public class ExperimentService {
         String reason;
         if (eval.significantLift() && action == FactoryAction.GATHER_MORE_EVIDENCE) {
             reason = String.format(Locale.ROOT,
-                    "Lift %+.1fpp (z=%.2f) observed, but System One requested more evidence (gather_more_evidence)",
+                    "Lift %+.1fpp (z=%.2f) observed, but decision model requested more evidence (gather_more_evidence)",
                     eval.lift() * 100.0, eval.zScore());
         } else if (!eval.sufficientSamples()) {
             reason = String.format(Locale.ROOT,
