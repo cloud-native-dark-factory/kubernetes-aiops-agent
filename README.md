@@ -379,6 +379,51 @@ Any literal listed in `redactedLiterals`, any `[HOLDOUT_FIXTURE: ...]` block, an
 
 Missing `namespace` or invalid `specYaml` returns HTTP 400. Timeouts return HTTP 504, and unexpected failures return HTTP 500.
 
+### Experiment evaluation (`POST /experiment/evaluate`)
+
+Canary rollouts answer whether a new release is safe to ship. A/B experiments answer a different question: whether a product change actually improves a business outcome, such as turning more visitors into completed trial signups. Instead of replacing the current version immediately, Argo Rollouts runs the current experience (`baseline`) and a proposed alternative (such as a streamlined one-step signup flow, `single-step`) side by side on live traffic. If the new variant clearly raises conversion without introducing errors, the runner promotes it through GitOps. If it performs the same or worse, the runner discards the experiment cleanly without touching production and without opening a code-repair PR.
+
+During an experiment, the runner polls `POST /experiment/evaluate` to decide whether a winner is proven or whether more traffic is needed. The agent reads the experiment settings (`minLift`, `minSamples`, variant names, and the `http_error_rate` ceiling, defaulting to `0.05`) from an optional `dark-factory-spec.yaml` document via `SpecParser`, with explicit request selectors taking precedence. It queries Prometheus for per-variant `signup_attempts_total`, `signup_completed_total`, and HTTP 5xx counts, computes conversion lift and two-proportion statistical significance in `ConversionStats.evaluateExperiment`, and runs `AnalysisService` with remediation disabled so losing experiments never start coding sandboxes.
+
+Each poll resolves to one of three decisions:
+
+- `promote_candidate`: the candidate met both `minSamples` and `minLift` at 95% statistical significance (`z >= 1.96`), passed the fail-closed HTTP 5xx guardrail, and System One confirmed health and sample sufficiency.
+- `continue`: neither variant has enough samples or statistical separation yet, and the experiment window is still open.
+- `discard`: the candidate caused a statistically significant conversion drop, breached the HTTP 5xx ceiling (or lacked Prometheus HTTP telemetry), failed analysis health checks, or remained inconclusive when `finalMeasurement` reached `true`.
+
+**Request**:
+```json
+{
+	"namespace": "quarkus-demo",
+	"baselineSelector": "variant=baseline",
+	"candidateSelector": "variant=single-step",
+	"specYaml": "apiVersion: dark-factory.io/v1alpha1\nname: dark-factory-dashboard\nexperiment:\n  name: streamline-trial-signup\n  metric: signup_conversion_rate\n  baselineVariant: baseline\n  candidateVariant: single-step\n  minLift: 0.05\n  minSamples: 200\n",
+	"finalMeasurement": false
+}
+```
+
+**Response**:
+```json
+{
+	"decision": "promote_candidate",
+	"promoteCandidate": true,
+	"winner": "single-step",
+	"baselineRate": 0.42,
+	"candidateRate": 0.54,
+	"lift": 0.12,
+	"zScore": 5.38,
+	"baselineSamples": 1000,
+	"candidateSamples": 1000,
+	"minLift": 0.05,
+	"minSamples": 200,
+	"healthGuardrailPassed": true,
+	"reason": "Candidate 'single-step' achieved statistically significant lift of +12.0pp (54.0% vs 42.0%, z=5.38, minLift=5.0pp) with healthy guardrails",
+	"error": null
+}
+```
+
+Missing `namespace` or invalid `specYaml` returns HTTP 400. Timeouts return HTTP 504, and unexpected failures return HTTP 500.
+
 Manual rollout control (see [Manual rollout control](#manual-rollout-control)):
 
 ```bash
@@ -562,6 +607,7 @@ kubernetes-agent/
 │   ├── api/                          # REST API
 │   │   ├── KubernetesAgentResource.java # Analysis endpoint (POST /analyze)
 │   │   └── RolloutControlResource.java  # Promote/abort endpoints
+│   ├── experiment/                   # A/B experiment winner oracle (POST /experiment/evaluate)
 │   ├── k8s/                          # Kubernetes tools and Rollout CR models
 │   │   └── K8sTools.java             # K8s data gathering tools
 │   ├── observability/                # Activity events for the demo UI

@@ -120,6 +120,44 @@ class PrometheusDataAgentTest {
     }
 
     @Test
+    void variantSelectorsAppendExperimentMetricsLine() {
+        wireMock.stubFor(get(urlPathEqualTo("/api/v1/query"))
+                .withQueryParam("query", containing("signup_attempts_total"))
+                .willReturn(okJson("""
+                        {"status":"success","data":{"resultType":"vector","result":[
+                          {"metric":{"variant":"baseline"},"value":[1700000000,"1000"]},
+                          {"metric":{"variant":"single-step"},"value":[1700000000,"1000"]}
+                        ]}}""")));
+        wireMock.stubFor(get(urlPathEqualTo("/api/v1/query"))
+                .withQueryParam("query", containing("signup_completed_total"))
+                .willReturn(okJson("""
+                        {"status":"success","data":{"resultType":"vector","result":[
+                          {"metric":{"variant":"baseline"},"value":[1700000000,"420"]},
+                          {"metric":{"variant":"single-step"},"value":[1700000000,"540"]}
+                        ]}}""")));
+        wireMock.stubFor(get(urlPathEqualTo("/api/v1/query"))
+                .withQueryParam("query", containing("http_server_requests_seconds_count"))
+                .willReturn(okJson("""
+                        {"status":"success","data":{"resultType":"vector","result":[
+                          {"metric":{"variant":"baseline"},"value":[1700000000,"2000"]},
+                          {"metric":{"variant":"single-step"},"value":[1700000000,"2000"]}
+                        ]}}""")));
+
+        PrometheusClient client = new PrometheusClient(
+                Optional.of(wireMock.baseUrl()), 5, "", "", "1m",
+                "signup_attempts_total", "signup_completed_total", 0.30, 30, MAPPER);
+
+        String report = PrometheusDataAgent.gatherBusinessMetrics(
+                client, "quarkus-demo", "variant=baseline", "variant=single-step");
+
+        assertThat(report)
+                .contains("baseline signupConversionRate=42.0% (420/1000")
+                .contains("single-step signupConversionRate=54.0% (540/1000")
+                .contains("EXPERIMENT METRICS: baseline=42.0%, candidate=54.0%, lift=+12.0pp")
+                .contains("minLift=5.0pp, minSamples=30, outcome=PROMOTE_CANDIDATE");
+    }
+
+    @Test
     void labelSelectorPrefersRoleAndVariantKeys() {
         var role = PrometheusDataAgent.LabelSelector.parse("app=quarkus-demo,role=canary", "role", "canary");
         assertThat(role.key()).isEqualTo("role");
