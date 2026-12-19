@@ -107,7 +107,7 @@ public class FactoryDecisionPolicy {
 
         if (uncontradictedRollback && mode == FailureMode.HEALTHY && !repairableMode) {
             return new FactoryDecision(FactoryAction.STOP,
-                    String.format("Analysis rolled back while System One classified canary as healthy (P(healthy)=%.2f); halting without remediation",
+                    String.format("Analysis rolled back while decision model classified canary as healthy (P(healthy)=%.2f); halting without remediation",
                             v.probabilityOf(FailureMode.HEALTHY)),
                     v, null);
         }

@@ -121,58 +121,54 @@ The grader is a single decision call with a threshold (grade → combine → gat
 ## Architecture
 
 ```mermaid
-%%{init: {'theme': 'base', 'look': 'handDrawn'}}%%
+%%{init: {'look':'handDrawn','theme':'neutral','themeVariables': {'lineColor':'#4A4035','fontFamily':'ui-sans-serif, system-ui'}}}%%
 flowchart LR
-    A([Plugin]):::plugin --> B
+    PL(["metric-ai plugin or CI<br/>POST /analyze, /verify, /experiment/evaluate"])
 
-    subgraph B[Diagnostic Agents]
+    subgraph parallel["AnalysisDataAgent @ParallelAgent (no LLM)"]
         direction TB
-        B1[DiagnosticsDataAgent]:::diagnostic
-        B2[MetricsDataAgent]:::diagnostic
-        B3[RolloutStatusDataAgent]:::diagnostic
-        
-        subgraph K8S[K8s Data Sources]
-            direction LR
-            K1[Canary Pods]:::canary
-            K2[Stable Pods]:::stable
-            K3[Rollout CR]:::data
-        end
-        
-        B1 --> K1
-        B1 --> K2
-        B2 --> K1
-        B2 --> K2
-        B3 --> K3
+        DX["DiagnosticsDataAgent<br/>pods, logs, events"]
+        MX["MetricsDataAgent<br/>per-pod /q/metrics"]
+        RS["RolloutStatusDataAgent<br/>Rollout CR step and weights"]
+        PM["PrometheusDataAgent<br/>Thanos PromQL + Wilson CI + z-score"]
     end
 
-    B --> C[DataCombinerAgent<br/>merge logs, rollout status, and metrics]:::combiner
-    C --> D[AnalysisAgent<br/>AI evaluation]:::analysis
-    D --> GR[AnalysisGrader<br/>decision-model second opinion]:::analysis
-    GR -->|grade failed| S[SecondOpinionAnalysisAgent<br/>second opinion model]:::analysis
-    GR -->|supported or neutral| F([Return]):::plugin
-    S -->|return decision| F
+    CB["DataCombinerAgent<br/>merge telemetry"]
+    AN["AnalysisAgent<br/>single LLM pass"]
+    GR["AnalysisGrader<br/>Ollaya /v1/systemone (3 atomic questions)"]
+    ESC{"Contradicted?"}
+    SO["AnalysisEscalation<br/>second-opinion model"]
+    POL["FactoryDecisionPolicy + PauseGate<br/>category margin >= 0.15 + budget"]
+    OUT(["HTTP 200 JSON<br/>promote / gather / repair / stop"])
 
-    D -->|rollback with repoUrl, async A2A| G
-
-    subgraph G[RemediationAgent A2A]
+    subgraph rem["Async A2A Remediation (sandbox-coding-agent)"]
         direction TB
-        G1[Sandbox: coding agent]:::remediation
-        G2[Repository test suite]:::remediation
-        G3[PR with evidence / Issue]:::remediation
-        G1 --> G2
-        G2 -->|green| G3
-        G2 -->|red| G3
+        SB["Isolated Sandbox pod<br/>offline ./mvnw test -o"]
+        PR["GitHub PR (code bug)<br/>or triage issue (ops / ambiguous)"]
+        SB --> PR
     end
 
-    classDef plugin fill:#90caf9,stroke:#1565c0,stroke-width:3px,color:#000
-    classDef data fill:#c5e1a5,stroke:#558b2f,stroke-width:3px,color:#000
-    classDef diagnostic fill:#81d4fa,stroke:#0277bd,stroke-width:3px,color:#000
-    classDef canary fill:#ffab91,stroke:#d84315,stroke-width:3px,color:#000
-    classDef stable fill:#a5d6a7,stroke:#388e3c,stroke-width:3px,color:#000
-    classDef combiner fill:#f8bbd0,stroke:#512da8,stroke-width:3px,color:#000
-    classDef analysis fill:#80deea,stroke:#00838f,stroke-width:3px,color:#000
-    classDef decision fill:#f8bbd0,stroke:#6a1b9a,stroke-width:3px,color:#000
-    classDef remediation fill:#e1bee7,stroke:#3949ab,stroke-width:3px,color:#000
+    PL --> parallel
+    DX --> CB
+    MX --> CB
+    RS --> CB
+    PM --> CB
+    CB --> AN --> GR --> ESC
+    ESC -->|yes| SO --> POL
+    ESC -->|no| POL
+    POL --> OUT
+    POL -.->|repair or operational stop<br/>with repoUrl| rem
+
+    style PL fill:#F8D8E8,stroke:#9B5A7A
+    style PM fill:#E0F2FE,stroke:#0284C7
+    style AN fill:#FCE7F3,stroke:#BE185D
+    style GR fill:#FFF3E0,stroke:#E65100
+    style ESC fill:#FFF8DC,stroke:#C4A000
+    style SO fill:#E8D4F0,stroke:#755A8F
+    style POL fill:#EFF6FF,stroke:#1D4ED8,stroke-width:2px
+    style OUT fill:#D8F0D8,stroke:#3D7A3D,stroke-width:2px
+    style SB fill:#DBEAFE,stroke:#2563EB
+    style PR fill:#D8F0D8,stroke:#3D7A3D
 ```
 
 ## CI/CD
@@ -387,7 +383,7 @@ During an experiment, the runner polls `POST /experiment/evaluate` to decide whe
 
 Each poll resolves to one of three decisions:
 
-- `promote_candidate`: the candidate met both `minSamples` and `minLift` at 95% statistical significance (`z >= 1.96`), passed the fail-closed HTTP 5xx guardrail, and System One confirmed health and sample sufficiency.
+- `promote_candidate`: the candidate met both `minSamples` and `minLift` at 95% statistical significance (`z >= 1.96`), passed the fail-closed HTTP 5xx guardrail, and the decision model confirmed health and sample sufficiency.
 - `continue`: neither variant has enough samples or statistical separation yet, and the experiment window is still open.
 - `discard`: the candidate caused a statistically significant conversion drop, breached the HTTP 5xx ceiling (or lacked Prometheus HTTP telemetry), failed analysis health checks, or remained inconclusive when `finalMeasurement` reached `true`.
 
@@ -595,7 +591,7 @@ kubernetes-agent/
 │   │   ├── MetricsDataAgent.java     # Metrics gathering
 │   │   ├── DataCombinerAgent.java    # Combine data sources
 │   │   ├── AnalysisAgent.java        # AI analysis and promote/rollback decision
-│   │   ├── AnalysisGrader.java       # System One atomic grader (3 parallel questions)
+│   │   ├── AnalysisGrader.java       # Decision-model atomic grader (3 parallel questions)
 │   │   ├── FactoryDecisionPolicy.java # Deterministic Java routing (promote/gather/repair/stop)
 │   │   ├── GraderVerdict.java        # Atomic probabilities and verdict banding
 │   │   ├── FailureMode.java          # Canary failure mode enum
@@ -641,14 +637,14 @@ ANALYSIS_API_KEY=... ANALYSIS_BASE_URL=... ANALYSIS_MODEL=... \
   ./mvnw test -Dtest=AnalysisEvalTest -Danalysis.eval=true
 ```
 
-The live grader and System One benchmarks are opt-in as well:
+The live grader and decision-model benchmarks are opt-in as well:
 
 ```bash
-# Deterministic System One benchmark (e.g. local Ollaya on CPU)
+# Deterministic decision-model benchmark (e.g. local Ollaya on CPU)
 TYPESAFE_BASE_URL=http://localhost:11435 TYPESAFE_MODEL=dark-factory-grader TYPESAFE_API_KEY=local \
   ./mvnw test -Dtest=SystemOneBenchmarkTest -Dsystemone.eval=true
 
-# End-to-end LLM analysis + System One grader + escalation
+# End-to-end LLM analysis + decision-model grader + escalation
 ANALYSIS_API_KEY=... TYPESAFE_BASE_URL=http://localhost:11435 TYPESAFE_MODEL=dark-factory-grader TYPESAFE_API_KEY=local \
   ./mvnw test -Dtest=GraderEvalTest -Dgrader.eval=true
 ```
