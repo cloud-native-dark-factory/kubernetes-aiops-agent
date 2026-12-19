@@ -11,7 +11,16 @@ public final class ConversionStats {
     /** 95% two-sided normal critical value (z_{0.975}). */
     static final double Z_95 = 1.959963984540054;
 
+    private static final double LIFT_EPSILON = 1e-9;
+
     private ConversionStats() {
+    }
+
+    /** Deterministic outcome of an A/B experiment evaluation. */
+    public enum ExperimentOutcome {
+        PROMOTE_CANDIDATE,
+        DISCARD_CANDIDATE,
+        INCONCLUSIVE
     }
 
     /** 95% Wilson score confidence interval for a binomial proportion in [0, 1]. */
@@ -54,6 +63,39 @@ public final class ConversionStats {
                     candidate.completed(), candidate.attempts(),
                     candidate.ci95().lower() * 100.0, candidate.ci95().upper() * 100.0,
                     zScore, sloRate * 100.0);
+        }
+    }
+
+    /**
+     * Deterministic A/B experiment evaluation comparing a candidate variant against a baseline
+     * variant for minimum lift, minimum sample size, and two-proportion statistical significance.
+     */
+    public record ExperimentEvaluation(
+            CohortStats baseline,
+            CohortStats candidate,
+            double lift,
+            double zScore,
+            double minLift,
+            int minSample,
+            boolean sufficientSamples,
+            boolean significantLift,
+            boolean significantRegression,
+            ExperimentOutcome outcome
+    ) {
+        /**
+         * Formats a concise summary line consumed by {@code AnalysisAgent} during variant experiments.
+         */
+        public String formatExperimentLine() {
+            return String.format(Locale.ROOT,
+                    "EXPERIMENT METRICS: baseline=%.1f%%, candidate=%.1f%%, lift=%+.1fpp, z=%.2f, "
+                            + "minLift=%.1fpp, minSamples=%d, outcome=%s",
+                    baseline.rate() * 100.0,
+                    candidate.rate() * 100.0,
+                    lift * 100.0,
+                    zScore,
+                    minLift * 100.0,
+                    minSample,
+                    outcome.name());
         }
     }
 
@@ -106,5 +148,37 @@ public final class ConversionStats {
         boolean sloBreached = enoughCandidate && candidate.rate() < sloRate;
         boolean significantDrop = enoughBoth && candidate.rate() < baseline.rate() && z <= -Z_95;
         return new Comparison(baseline, candidate, z, sloRate, minSample, sloBreached, significantDrop);
+    }
+
+    /**
+     * Evaluates an A/B experiment comparing {@code candidate} against {@code baseline}
+     * with a minimum absolute lift threshold ({@code minLift}) and per-variant sample floor
+     * ({@code minSample}) at 95% two-sided significance ({@link #Z_95}).
+     */
+    public static ExperimentEvaluation evaluateExperiment(CohortStats baseline, CohortStats candidate,
+                                                          double minLift, int minSample) {
+        int safeMinSample = Math.max(1, minSample);
+        double lift = candidate.rate() - baseline.rate();
+        double zScore = twoProportionZScore(baseline.completed(), baseline.attempts(),
+                candidate.completed(), candidate.attempts());
+        boolean sufficientSamples = baseline.attempts() >= safeMinSample && candidate.attempts() >= safeMinSample;
+        boolean significantLift = sufficientSamples && (lift + LIFT_EPSILON >= minLift) && zScore >= Z_95;
+        boolean significantRegression = sufficientSamples && lift < 0 && zScore <= -Z_95;
+        ExperimentOutcome outcome = significantLift
+                ? ExperimentOutcome.PROMOTE_CANDIDATE
+                : (significantRegression
+                        ? ExperimentOutcome.DISCARD_CANDIDATE
+                        : ExperimentOutcome.INCONCLUSIVE);
+        return new ExperimentEvaluation(
+                baseline,
+                candidate,
+                lift,
+                zScore,
+                minLift,
+                safeMinSample,
+                sufficientSamples,
+                significantLift,
+                significantRegression,
+                outcome);
     }
 }

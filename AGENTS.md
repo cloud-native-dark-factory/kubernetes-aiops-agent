@@ -46,13 +46,18 @@ src/main/java/dev/kevindubois/rollout/agent/
     KubernetesAgentRequest.java     # REST request DTO (userId, prompt, context)
     KubernetesAgentResponse.java    # REST response DTO (promote, confidence, analysis, ...)
     RolloutControlResource.java     # REST endpoints: POST /rollout/promote, /rollout/abort
+  experiment/
+    ExperimentRequest.java          # REST request DTO for POST /experiment/evaluate
+    ExperimentResponse.java         # REST response DTO for POST /experiment/evaluate
+    ExperimentService.java          # A/B conversion lift, HTTP 5xx guardrail, and System One gate
+    ExperimentResource.java         # REST endpoint: POST /experiment/evaluate
   k8s/
     K8sTools.java                   # getCanaryDiagnostics, getCanaryMetrics, getRolloutStatus (structured concurrency)
     RolloutStatusData.java          # Record: rollout phase, step, weights, pod counts
   prometheus/
     PrometheusClient.java           # HTTP/TLS client for OpenShift Thanos Querier (/api/v1/query)
     PrometheusSample.java           # Record: instant-vector label/value sample
-    ConversionStats.java            # Wilson 95% CI, two-proportion z-score, and SLO breach checks
+    ConversionStats.java            # Wilson 95% CI, two-proportion z-score, SLO breach, and A/B experiment stats
   observability/
     ActivityEventListener.java      # Publishes agent activity events for the demo UI
     ActivityEventsResource.java     # REST endpoint: activity event stream
@@ -190,6 +195,8 @@ The analysis request from the plugin triggers this sequence:
    - Code bugs (NPE, wrong value, logic error) → GitHub PR
 
 For CI preview verification, `POST /verify` (`VerifyResource` and `VerifyService`) accepts a target namespace, baseline and candidate selectors, an optional `dark-factory-spec.yaml` document, an optional holdout invariant summary, and a list of holdout fixture literals to strip. `VerifyService` parses the spec with `SpecParser`, appends the spec summary to the analysis prompt, and calls `AnalysisService` in a bounded loop (up to `maxPolls`, default 3, capped at 6) with automatic remediation disabled. When a poll returns `gather_more_evidence` before the final poll, `VerifyService` waits `pollIntervalSeconds` and polls again. On the final poll it sets `finalMeasurement=true` in `RoutingContext` so thin samples never promote unverified. Before returning the response or delegating to `RemediationAgent`, `HoldoutSanitizer` strips `[HOLDOUT_FIXTURE: ...]` blocks, holdout email addresses, and every caller-supplied literal from `analysis`, `rootCause`, `remediation`, `summary`, and diagnostic context while keeping violated spec invariant names, stack traces, and metric deltas intact. When `triggerRemediation` is true and `repoUrl` is set, remediation runs once on the final verdict for `repair` (while budget remains) or operational `stop`, targeting `prBranch` when provided.
+
+For two-variant A/B experiments, `POST /experiment/evaluate` (`ExperimentResource` and `ExperimentService`) compares a baseline variant against a candidate variant using deterministic Prometheus conversion statistics (`ConversionStats.evaluateExperiment`) and HTTP 5xx error-rate guardrails alongside `AnalysisService` (`delegateRemediation=false`, so experiments never trigger code-repair sandboxes). When `specYaml` is supplied, `SpecParser` supplies the default variant names, `minLift`, `minSamples`, and `http_error_rate` ceiling, while explicit request selectors take precedence. Any HTTP 5xx breach or `repair`/`stop` analysis verdict discards the candidate (`winner` set to the baseline variant); a statistically significant lift meeting `minLift` and `minSamples` promotes the candidate unless System One returns `gather_more_evidence`; significant regressions or inconclusive measurements at `finalMeasurement=true` discard the candidate; earlier inconclusive measurements return `continue`. When `PrometheusDataAgent` receives `variant=...` selectors on `POST /analyze`, it also appends the `EXPERIMENT METRICS:` line so `AnalysisAgent` sees the computed lift and z-score directly.
 
 Note: the A2A call is not a framework-level `@A2AClientAgent` subagent — in the current langchain4j-agentic version that annotation fetches the agent card eagerly at graph build time, `optional = true` is ignored on non-AI agents, and `async = true` subagents block the root call. See `upstream-issues.txt`.
 

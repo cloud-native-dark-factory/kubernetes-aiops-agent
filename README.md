@@ -379,6 +379,45 @@ Any literal listed in `redactedLiterals`, any `[HOLDOUT_FIXTURE: ...]` block, an
 
 Missing `namespace` or invalid `specYaml` returns HTTP 400. Timeouts return HTTP 504, and unexpected failures return HTTP 500.
 
+### Experiment evaluation (`POST /experiment/evaluate`)
+
+Two-variant A/B experiments call `POST /experiment/evaluate` to decide whether a candidate variant beat the baseline conversion rate without regressing reliability. The service parses an optional `dark-factory-spec.yaml` document with `SpecParser` to read variant names, `minLift`, `minSamples`, and the `http_error_rate` ceiling (default `0.05`), while explicit request selectors override the spec variants. It queries Prometheus for variant-grouped `signup_attempts_total`, `signup_completed_total`, and HTTP 5xx rates, computes the conversion lift and two-proportion z-score in `ConversionStats.evaluateExperiment`, and runs `AnalysisService` with remediation disabled so experiments never open code-repair sandboxes.
+
+If the candidate breaches the HTTP 5xx ceiling or the analysis returns `repair` or `stop`, the response returns `discard` with `healthGuardrailPassed: false` and names the baseline variant as the winner. If the candidate reaches a statistically significant lift of at least `minLift` with enough samples and System One does not request `gather_more_evidence`, the response returns `promote_candidate`. Significant regressions discard the candidate immediately, while inconclusive or thin-sample results return `continue` until `finalMeasurement` is `true`, when they resolve to `discard`.
+
+**Request**:
+```json
+{
+	"namespace": "quarkus-demo",
+	"baselineSelector": "variant=baseline",
+	"candidateSelector": "variant=single-step",
+	"specYaml": "apiVersion: dark-factory.io/v1alpha1\nname: dark-factory-dashboard\nexperiment:\n  name: streamline-trial-signup\n  metric: signup_conversion_rate\n  baselineVariant: baseline\n  candidateVariant: single-step\n  minLift: 0.05\n  minSamples: 200\n",
+	"finalMeasurement": false
+}
+```
+
+**Response**:
+```json
+{
+	"decision": "promote_candidate",
+	"promoteCandidate": true,
+	"winner": "single-step",
+	"baselineRate": 0.42,
+	"candidateRate": 0.54,
+	"lift": 0.12,
+	"zScore": 5.38,
+	"baselineSamples": 1000,
+	"candidateSamples": 1000,
+	"minLift": 0.05,
+	"minSamples": 200,
+	"healthGuardrailPassed": true,
+	"reason": "Candidate 'single-step' achieved statistically significant lift of +12.0pp (54.0% vs 42.0%, z=5.38, minLift=5.0pp) with healthy guardrails",
+	"error": null
+}
+```
+
+Missing `namespace` or invalid `specYaml` returns HTTP 400. Timeouts return HTTP 504, and unexpected failures return HTTP 500.
+
 Manual rollout control (see [Manual rollout control](#manual-rollout-control)):
 
 ```bash
@@ -562,6 +601,7 @@ kubernetes-agent/
 │   ├── api/                          # REST API
 │   │   ├── KubernetesAgentResource.java # Analysis endpoint (POST /analyze)
 │   │   └── RolloutControlResource.java  # Promote/abort endpoints
+│   ├── experiment/                   # A/B experiment winner oracle (POST /experiment/evaluate)
 │   ├── k8s/                          # Kubernetes tools and Rollout CR models
 │   │   └── K8sTools.java             # K8s data gathering tools
 │   ├── observability/                # Activity events for the demo UI

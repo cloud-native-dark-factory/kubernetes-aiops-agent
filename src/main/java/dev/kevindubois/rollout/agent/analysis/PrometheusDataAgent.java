@@ -92,6 +92,11 @@ public class PrometheusDataAgent {
             ConversionStats.Comparison cmp = ConversionStats.compare(
                     stableStats, canaryStats, client.sloConversionRate(), client.minBusinessSample());
             sb.append(cmp.formatBusinessLine("signupConversionRate")).append('\n');
+            if ("variant".equals(groupLabel)) {
+                ConversionStats.ExperimentEvaluation eval = ConversionStats.evaluateExperiment(
+                        stableStats, canaryStats, 0.05, Math.max(client.minBusinessSample(), 30));
+                sb.append(eval.formatExperimentLine()).append('\n');
+            }
             if (cmp.sloBreached() || cmp.significantDrop()) {
                 sb.append("BUSINESS ALERT: canary signup conversion regression detected (sloBreached=")
                         .append(cmp.sloBreached())
